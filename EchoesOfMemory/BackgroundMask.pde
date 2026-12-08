@@ -108,7 +108,7 @@ class BackgroundMask {
     if (boundLabel == null) {
       boundIndex = seenIndex;
       boundLabel = seenLabel;
-    } else if (seenIndex != boundIndex || !boundLabel.equals(seenLabel)) {
+    } else if (seenIndex != boundIndex || !cameraKey(boundLabel).equals(cameraKey(seenLabel))) {
       boundIndex = seenIndex;
       boundLabel = seenLabel;
       if (ready || phase != PHASE_IDLE) {
@@ -228,6 +228,13 @@ class BackgroundMask {
     successUntil = 0;
     flashUntil = 0;
     errorText = message;
+  }
+
+  // Windows는 같은 카메라를 다시 찾을 때 "이름"과 "이름 #1"을 번갈아 내놓는다.
+  // 첫 번째 장치의 " #1"을 떼어 같은 카메라로 본다. "#2"부터는 다른 장치다.
+  String cameraKey(String label) {
+    if (label != null && label.endsWith(" #1")) return label.substring(0, label.length() - 3);
+    return label;
   }
 
   void invalidate(String message) {

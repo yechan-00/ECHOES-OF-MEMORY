@@ -11,6 +11,9 @@ MotionDetector motion;
 HandTracker handTracker;
 GestureRecognizer gestures;
 HandEffects handEffects;
+GlassSound glassSound;
+// 입자가 움직일 때 유리 조각 소리. S 키로 켜고 끈다.
+boolean ENABLE_SOUND = true;
 boolean particleMode = false;
 boolean maskDebug = false;
 boolean spaceScatter = false;
@@ -44,6 +47,12 @@ void setup() {
     if (problem instanceof RuntimeException) throw (RuntimeException) problem;
     if (problem instanceof Error) throw (Error) problem;
     throw new RuntimeException(problem);
+  }
+
+  if (ENABLE_SOUND) {
+    glassSound = new GlassSound();
+    glassSound.start();
+    if (glassSound.failed) glassSound = null;
   }
 
   if (ENABLE_HAND_TRACKING) {
@@ -92,6 +101,7 @@ void draw() {
     else particles.clearMotion();
     if (handEffects != null) handEffects.apply(particles, gestures, camera);
     particles.update(camera, backgroundMask);
+    particles.feedSound(glassSound);
     if (maskDebug && backgroundMask.isReady()) backgroundMask.drawMask(camera);
     else {
       particles.draw();
@@ -102,6 +112,7 @@ void draw() {
   } else {
     camera.drawView();
   }
+  if (!showParticles && glassSound != null) glassSound.silence();
 
   backgroundMask.drawNotice(maskDebug);
   if (maskDebug) particles.drawDebug(backgroundMask);
@@ -150,6 +161,14 @@ void keyPressed() {
     particles.setVisualPreset(1);
     return;
   }
+  // 3~6: 상태 색 프리셋 (DUO, TRIO, SPECTRUM, DIRECTION)
+  for (int preset = 0; preset < 4; preset++) {
+    char digit = (char) ('3' + preset);
+    if (particles != null && (key == digit || keyCode == digit)) {
+      particles.setColorPreset(preset);
+      return;
+    }
+  }
   if (camera == null) return;
   char command = commandKey();
   if (command == 0) return;
@@ -163,6 +182,10 @@ void keyPressed() {
   }
   if (command == 'v') {
     maskDebug = !maskDebug;
+    return;
+  }
+  if (command == 's') {
+    if (glassSound != null) glassSound.toggleMute();
     return;
   }
   camera.handleKey(command);
@@ -188,6 +211,7 @@ char commandKey() {
   if (keyCode == 'P') return 'p';
   if (keyCode == 'B') return 'b';
   if (keyCode == 'V') return 'v';
+  if (keyCode == 'S') return 's';
   if (keyCode == 'G') return 'g';
   if (keyCode == 'H') return 'h';
   if (keyCode == 'C') return 'c';
@@ -197,6 +221,11 @@ char commandKey() {
   if (keyCode == '[') return '[';
   if (keyCode == ']') return ']';
   return 0;
+}
+
+void exit() {
+  if (glassSound != null) glassSound.stop();
+  super.exit();
 }
 
 void keyReleased() {

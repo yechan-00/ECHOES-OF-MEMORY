@@ -22,7 +22,8 @@ class Particle {
   float speedSq = 0;
   float fieldRank = 0;
   float activation = 0;
-  float motionTint = 0;
+  // 제자리에서 벗어난 정도 (0~1). 색을 정한다. 빠르게 달아오르고 천천히 식는다.
+  float heat = 0;
   // 움직임 힘에 맞으면 1에 가까워지고 시간이 지나면 0으로 돌아온다. 클수록 스프링이 약해진다.
   float release = 0;
   int ambientInk = 0xFF16343A;
@@ -45,7 +46,7 @@ class Particle {
     else ambientInk = 0xFF1C2A48;
     presence = 0;
     activation = 0;
-    motionTint = 0;
+    heat = 0;
     release = 0;
     speedSq = 0;
     anchored = false;
@@ -83,8 +84,8 @@ class Particle {
     activation = approach(activation, target, blend);
   }
 
-  void approachMotion(float target, float blend) {
-    motionTint = approach(motionTint, target, blend);
+  void approachHeat(float target, float rise, float cool) {
+    heat = approach(heat, target, target > heat ? rise : cool);
   }
 
   float approach(float current, float target, float blend) {
@@ -139,7 +140,7 @@ class Particle {
     position.y = py;
   }
 
-  void draw(PApplet app, float seconds, float jitterSpan, float ambientKeep, float ambientAlpha, float ambientSize, float ambientFloat) {
+  void draw(PApplet app, ParticleSystem system, float seconds, float jitterSpan, float ambientKeep, float ambientAlpha, float ambientSize, float ambientFloat) {
     float glow = activation;
     if (glow < 0) glow = 0;
     if (glow > 1) glow = 1;
@@ -158,7 +159,16 @@ class Particle {
     float ox = jitterX * jitterSpan * glow + (float) Math.sin(drift + phase) * amp;
     float oy = jitterY * jitterSpan * glow + (float) Math.cos(drift * 0.8f + phase) * amp;
     int ink = mixInk(ambientInk, fillColor, glow);
-    ink = mixInk(ink, 0xFFA78BFA, motionTint * glow);
+    if (heat > 0.003f) {
+      // heat 앞 절반 동안 팔레트 색 위로 점점 덮고, 무슨 색으로 덮을지는 프리셋이 정한다
+      float cover = heat < 0.5f ? heat * 2f : 1f;
+      ink = mixInk(ink, system.stateInk(this), cover * ParticleSystem.HEAT_MIX * glow);
+    }
+    if (speedSq > 1f) {
+      float flash = (float) Math.sqrt(speedSq) / ParticleSystem.FLASH_SPEED;
+      if (flash > 1) flash = 1;
+      ink = mixInk(ink, ParticleSystem.FLASH_INK, flash * ParticleSystem.FLASH_MIX * glow);
+    }
     float dia = ambientSize + (size - ambientSize) * glow;
     if (dia < 0.4f) return;
     app.fill(ink, shown);

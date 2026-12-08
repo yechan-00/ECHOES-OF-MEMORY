@@ -22,6 +22,7 @@ class ParticleSystem {
   static final float DAMPING = 0.86;
   static final float MAX_DELTA = 0.05;
   static final float MAX_SPEED = 16;
+  static final float SOUND_MIN_SPEED_SQ = 1.5f; // 이 속도(약 1.2px/프레임)보다 빠른 입자만 소리를 낸다
   static final float SPACE_FORCE = 5.4;
   static final float MOUSE_RADIUS = 120;
   static final float MOUSE_FORCE = 2.5;
@@ -48,7 +49,22 @@ class ParticleSystem {
   static final float RELEASE_CURVE = 3;       // 스프링 = (1 - release)^CURVE. 클수록 오래 비어 있다
   static final float PRESENCE_RESPONSE = 0.18;
   static final float ACTIVATION_RESPONSE = 0.22;
-  static final float MOTION_TINT_RESPONSE = 0.16;
+  // 상태 색: 원인(움직임 감지, 손 효과)과 상관없이 입자 자신의 상태로 색을 정한다.
+  // 색 = 제자리에서 벗어난 거리(heat). 제자리 → 초상화 팔레트, 조금 밀림 → 청록, 멀리 흩어짐 → 보라.
+  // 밝기 = 지금 속도. 빠를수록 잠깐 하얗게 빛난다. 스프링이 제자리로 돌려놓는 동안 천천히 식는다.
+  static final boolean STATE_COLOR = true;
+  static final float HEAT_DISTANCE = 60;      // 이만큼(화면 px) 벗어나면 heat가 1
+  static final float HEAT_RISE = 0.35;        // 달아오르는 속도 (60fps 한 프레임 기준 섞는 비율)
+  static final float HEAT_COOL = 0.03;        // 식는 속도. 작을수록 색이 오래 남는다
+  static final float HEAT_MIX = 0.85;         // heat가 1일 때 팔레트 색 위에 덮는 정도
+  static final float FLASH_SPEED = 12;        // 이 속도(px/프레임)에서 하얀 빛이 최대
+  static final float FLASH_MIX = 0.55;
+  static final int FLASH_INK = 0xFFE9FFFC;
+  // 상태 색 프리셋. 3~6 키로 바꾼다
+  static final int COLOR_DUO = 0;        // 청록 → 보라
+  static final int COLOR_TRIO = 1;       // 청록 → 보라 → 분홍
+  static final int COLOR_SPECTRUM = 2;   // 입자마다 다른 색. heat와 입자 고유값을 섞어 고른다
+  static final int COLOR_DIRECTION = 3;  // 밀려난 방향에 따라 색이 돈다
   static final float SPARSE_AMBIENT = 0.18;
   static final float BALANCED_AMBIENT = 0.38;
   static final float SPARSE_AMBIENT_ALPHA = 28;
@@ -84,6 +100,14 @@ class ParticleSystem {
   Particle[] particles = new Particle[0];
   int count = 0;
   int drawn = 0;
+  // 소리에 넘길 값: 이번 프레임에 움직인 입자들의 수, 속도, 방향, 위치
+  int soundMoving = 0;
+  float soundSpeedSum = 0;
+  float soundXSum = 0;
+  float soundX2Sum = 0;
+  float soundVxSum = 0;
+  float soundVySum = 0;
+  float soundOutwardSum = 0; // 제자리에서 멀어지는 속도(+)와 돌아오는 속도(-)의 합
   int sourceWidth = -1;
   int sourceHeight = -1;
   float jitterSpan = 0;
@@ -140,6 +164,11 @@ class ParticleSystem {
   float handAddY = 0;
   // 손이 잡혀 있는 동안 움직임 감지 힘을 줄여 손동작 힘과 다투지 않게 한다. HandEffects가 정한다.
   float motionScale = 1;
+  int colorPreset = COLOR_DUO;
+  int[] duoStops = {0xFF38E8D5, 0xFFA78BFA};
+  int[] trioStops = {0xFF38E8D5, 0xFFA78BFA, 0xFFF472B6};
+  int[] spectrumStops = {0xFF38E8D5, 0xFF60A5FA, 0xFFA78BFA, 0xFFF472B6, 0xFFFBBF24};
+  int[] wheelStops = {0xFF38E8D5, 0xFFA78BFA, 0xFFF472B6, 0xFFFBBF24, 0xFF38E8D5};
 
   ParticleSystem(PApplet app) {
     this.app = app;
@@ -166,6 +195,43 @@ class ParticleSystem {
   void setVisualPreset(int preset) {
     visualPreset = preset == 1 ? 1 : 0;
     println("[VISUAL] Preset: " + visualPresetName());
+  }
+
+  void setColorPreset(int preset) {
+    colorPreset = preset < COLOR_DUO || preset > COLOR_DIRECTION ? COLOR_DUO : preset;
+    println("[COLOR] Preset: " + colorPresetName());
+  }
+
+  String colorPresetName() {
+    if (colorPreset == COLOR_TRIO) return "TRIO";
+    if (colorPreset == COLOR_SPECTRUM) return "SPECTRUM";
+    if (colorPreset == COLOR_DIRECTION) return "DIRECTION";
+    return "DUO";
+  }
+
+  // 입자 heat에 덮을 색. 얼마나 덮을지는 Particle.draw()가 heat로 정한다
+  int stateInk(Particle particle) {
+    float heat = particle.heat;
+    if (colorPreset == COLOR_TRIO) return gradientInk(particle, trioStops, heat);
+    if (colorPreset == COLOR_SPECTRUM) {
+      return gradientInk(particle, spectrumStops, heat * 0.5f + particle.fieldRank * 0.5f);
+    }
+    if (colorPreset == COLOR_DIRECTION) {
+      float ox = particle.position.x - particle.home.x;
+      float oy = particle.position.y - particle.home.y;
+      float turn = ((float) Math.atan2(oy, ox) + PApplet.PI) / PApplet.TWO_PI;
+      return gradientInk(particle, wheelStops, turn);
+    }
+    // DUO: 앞 절반은 청록, 뒤 절반에서 보라로 넘어간다
+    return gradientInk(particle, duoStops, (heat - 0.5f) * 2f);
+  }
+
+  int gradientInk(Particle particle, int[] stops, float t) {
+    if (t <= 0) return stops[0];
+    if (t >= 1) return stops[stops.length - 1];
+    float at = t * (stops.length - 1);
+    int i = (int) at;
+    return particle.mixInk(stops[i], stops[i + 1], at - i);
   }
 
   String visualPresetName() {
@@ -346,6 +412,13 @@ class ParticleSystem {
   }
 
   void update(CameraManager camera, BackgroundMask backgroundMask) {
+    soundMoving = 0;
+    soundSpeedSum = 0;
+    soundXSum = 0;
+    soundX2Sum = 0;
+    soundVxSum = 0;
+    soundVySum = 0;
+    soundOutwardSum = 0;
     if (camera == null || !camera.pixelsReady()) {
       forceCount = 0;
       handFieldCount = 0;
@@ -393,8 +466,10 @@ class ParticleSystem {
     if (blend > 1) blend = 1;
     float actBlend = ACTIVATION_RESPONSE * step;
     if (actBlend > 1) actBlend = 1;
-    float tintBlend = MOTION_TINT_RESPONSE * step;
-    if (tintBlend > 1) tintBlend = 1;
+    float heatRise = HEAT_RISE * step;
+    if (heatRise > 1) heatRise = 1;
+    float heatCool = HEAT_COOL * step;
+    if (heatCool > 1) heatCool = 1;
     float keep = ambientKeep();
     pointerHot = pointerActive(now);
 
@@ -437,9 +512,14 @@ class ParticleSystem {
       particle.place(sx, sy);
       particle.approachPresence(target, blend);
       particle.approachActivation(target, actBlend);
-      if (particle.motionTint > 0.003f || (motionHot && target > 0.03f)) {
-        float tintTarget = motionHot && target > 0.03f ? motionLevel(particle) : 0;
-        particle.approachMotion(tintTarget, tintBlend);
+      if (STATE_COLOR) {
+        float ox = particle.position.x - particle.home.x;
+        float oy = particle.position.y - particle.home.y;
+        float off2 = ox * ox + oy * oy;
+        if (off2 > 1f || particle.heat > 0.003f) {
+          float heatTarget = off2 > 1f ? (float) Math.sqrt(off2) / HEAT_DISTANCE : 0;
+          particle.approachHeat(heatTarget, heatRise, heatCool);
+        }
       }
       boolean lively = target > 0.03f || particle.presence > 0.03f || particle.speedSq > 0.05f;
       if (pixels != null && lively) {
@@ -541,10 +621,41 @@ class ParticleSystem {
       } else {
         particle.stepPhysics(step, damp, ax, ay, MAX_SPEED, minX, minY, maxX, maxY);
       }
+      if (particle.visible && particle.speedSq > SOUND_MIN_SPEED_SQ) {
+        soundMoving++;
+        soundSpeedSum += (float) Math.sqrt(particle.speedSq);
+        float px = particle.position.x;
+        soundXSum += px;
+        soundX2Sum += px * px;
+        float vx = particle.velocity.x;
+        float vy = particle.velocity.y;
+        soundVxSum += vx;
+        soundVySum += vy;
+        float ox = px - particle.home.x;
+        float oy = particle.position.y - particle.home.y;
+        float off2 = ox * ox + oy * oy;
+        if (off2 > 0.25f) soundOutwardSum += (vx * ox + vy * oy) / (float) Math.sqrt(off2);
+      }
       if (particle.visible) drawn++;
     }
     forceCount = 0;
     handFieldCount = 0;
+  }
+
+  void feedSound(GlassSound sound) {
+    if (sound == null) return;
+    if (soundMoving <= 0 || soundSpeedSum <= 0) {
+      sound.silence();
+      return;
+    }
+    float meanX = soundXSum / soundMoving;
+    float varX = soundX2Sum / soundMoving - meanX * meanX;
+    float spreadX = varX > 0 ? (float) Math.sqrt(varX) : 0;
+    // 1이면 모두 한 방향으로 쓸려 가고, 0이면 사방으로 흩어진다
+    float coherence = (float) Math.sqrt(soundVxSum * soundVxSum + soundVySum * soundVySum) / soundSpeedSum;
+    // +1이면 모두 제자리에서 멀어지고, -1이면 모두 돌아오는 중
+    float outward = soundOutwardSum / soundSpeedSum;
+    sound.feed(soundMoving, drawn, soundSpeedSum / soundMoving, meanX, spreadX, coherence, outward, app.width);
   }
 
   // 등록된 손동작 힘을 입자 하나에 더한다. 가속도는 handAddX/Y로 돌려주고,
@@ -652,7 +763,7 @@ class ParticleSystem {
     float dia = ambientSize();
     app.noStroke();
     for (int i = 0; i < count; i++) {
-      particles[i].draw(app, seconds, jitterSpan, keep, alpha, dia, AMBIENT_FLOAT);
+      particles[i].draw(app, this, seconds, jitterSpan, keep, alpha, dia, AMBIENT_FLOAT);
     }
   }
 
@@ -660,7 +771,7 @@ class ParticleSystem {
     String stats = count + " particles    " + drawn + " shown    " + (int) app.frameRate + " fps";
     String motion = motionLabel();
     String state = backgroundMask == null ? "" : backgroundMask.statusLabel();
-    String keys = "P Portrait    1 Sparse    2 Balanced    Space    Mouse    G Motion    T Hands    B V C R M H";
+    String keys = "P Portrait    1 Sparse    2 Balanced    Space    Mouse    G Motion    T Hands    3-6 Color " + colorPresetName() + "    B V C R M H";
 
     app.noStroke();
     app.rectMode(PApplet.CORNER);
@@ -770,15 +881,6 @@ class ParticleSystem {
     motionAddX = dirX * power + sweepX * peak * falloff;
     motionAddY = dirY * power + sweepY * peak * falloff;
     motionHit = falloff;
-  }
-
-  float motionLevel(Particle particle) {
-    if (!motionHot || motionCols < 1) return 0;
-    float cell = MotionDetector.CELL_SIZE;
-    int col = (int) (particle.home.x / cell);
-    int row = (int) (particle.home.y / cell);
-    if (col < 0 || row < 0 || col >= motionCols || row >= motionRows) return 0;
-    return motionPeak[col + row * motionCols];
   }
 
   boolean ensureGrid(int frameW, int frameH) {
